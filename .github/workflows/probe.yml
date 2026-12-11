@@ -4,9 +4,6 @@ on:
     types: [opened, synchronize, reopened]
   pull_request_review:
     types: [submitted, dismissed]
-  workflow_run:
-    workflows: ["probe"]
-    types: [completed]
   workflow_dispatch:
     inputs:
       pr:
@@ -23,7 +20,6 @@ permissions:
 jobs:
   ctx:
     name: probe-job-not-required
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event != 'workflow_run' && github.event.workflow_run.conclusion != 'success')
     runs-on: ubuntu-latest
     steps:
       - name: mark
@@ -33,25 +29,19 @@ jobs:
           R: ${{ github.repository }}
           MODE: ${{ inputs.mode }}
           IN_PR: ${{ inputs.pr }}
-          WR_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
-          WR_SHA: ${{ github.event.workflow_run.head_sha }}
-          WR_CONC: ${{ github.event.workflow_run.conclusion }}
           EV_PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          echo "event=${GITHUB_EVENT_NAME} mode=${MODE:-} ev_pr=${EV_PR:-} wr_pr=${WR_PR:-} wr_sha=${WR_SHA:-} wr_conc=${WR_CONC:-}"
+          echo "event=${GITHUB_EVENT_NAME} mode=${MODE:-} ev_pr=${EV_PR:-}"
           mode="${MODE:-start}"
           if [ "$mode" = "sleep" ]; then
             echo "sleeping so the run can be cancelled"
             sleep 90
             exit 0
           fi
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
-            echo "::notice::rerun arrived from workflow_run (previous conclusion=${WR_CONC:-}) - self-trigger works"
-            exit 0
-          fi
           pr="${EV_PR:-}"
           [ -n "$pr" ] || pr="${IN_PR:-}"
+          [ -n "$pr" ] || { echo "no pr to grade (event=${GITHUB_EVENT_NAME}) - exiting"; exit 0; }
           head="$(gh api "repos/$R/pulls/$pr" --jq .head.sha)"
           echo "pr=$pr head=$head"
           if [ "$mode" = "start" ]; then
@@ -76,10 +66,4 @@ jobs:
               -f name=probe-ctx -f head_sha="$head" -f status=completed -f conclusion=failure \
               -f 'output[title]=probe red' -f 'output[summary]=no verdict' --jq .id)"
             echo "::notice::fail check $id"
-          elif [ "$mode" = "success" ]; then
-            id="$(gh api -X POST "repos/$R/check-runs" \
-              -f name=probe-ctx -f head_sha="$head" -f status=completed -f conclusion=success \
-              -f 'output[title]=probe green (fresh row)' -f 'output[summary]=verdict present' \
-              --jq .id)"
-            echo "::notice::new success check $id"
           fi

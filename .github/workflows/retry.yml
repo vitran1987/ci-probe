@@ -1,0 +1,24 @@
+name: retry
+on:
+  workflow_run:
+    workflows: ["probe"]
+    types: [completed]
+permissions:
+  contents: read
+  actions: write
+jobs:
+  redis:
+    name: retry-adapter
+    if: github.event.workflow_run.event != 'workflow_run' && contains(fromJSON('["cancelled","timed_out","failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+          CONC: ${{ github.event.workflow_run.conclusion }}
+          PREV: ${{ github.event.workflow_run.event }}
+        run: |
+          set -euo pipefail
+          echo "previous run: event=${PREV} conclusion=${CONC} id=${{ github.event.workflow_run.id }}"
+          gh api -X POST "repos/$R/actions/workflows/probe.yml/dispatches" -f ref=main -f 'inputs[mode]=start'
+          echo "::notice::re-dispatched probe after conclusion=${CONC}"
