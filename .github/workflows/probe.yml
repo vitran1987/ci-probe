@@ -1,0 +1,59 @@
+name: probe
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  pull_request_review:
+    types: [submitted, dismissed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'PR number'
+        required: true
+      mode:
+        description: 'start | complete | fail'
+        required: true
+        default: 'start'
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+jobs:
+  ctx:
+    name: probe-job-not-required
+    runs-on: ubuntu-latest
+    steps:
+      - name: mark
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+          MODE: ${{ inputs.mode }}
+          IN_PR: ${{ inputs.pr }}
+          EV_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          pr="${EV_PR:-}"
+          [ -n "$pr" ] || pr="${IN_PR:-}"
+          head="$(gh api "repos/$R/pulls/$pr" --jq .head.sha)"
+          echo "pr=$pr head=$head mode=${MODE:-start} event=${GITHUB_EVENT_NAME}"
+          mode="${MODE:-start}"
+          if [ "$mode" = "start" ]; then
+            id="$(gh api -X POST "repos/$R/check-runs" \
+              -f name=probe-ctx -f head_sha="$head" -f status=in_progress \
+              -f 'output[title]=probe waiting' -f 'output[summary]=waiting for the reviewer' \
+              --jq .id)"
+            echo "::notice::created in_progress check $id"
+          elif [ "$mode" = "complete" ]; then
+            id="$(gh api "repos/$R/commits/$head/check-runs?filter=latest&per_page=100" \
+              --jq '[.check_runs[]|select(.name=="probe-ctx")][0].id')"
+            echo "latest id=$id"
+            gh api -X PATCH "repos/$R/check-runs/$id" \
+              -f status=completed -f conclusion=success \
+              -f 'output[title]=probe green' -f 'output[summary]=verdict present'
+            echo "::notice::completed $id"
+          elif [ "$mode" = "fail" ]; then
+            id="$(gh api -X POST "repos/$R/check-runs" \
+              -f name=probe-ctx -f head_sha="$head" -f status=completed -f conclusion=failure \
+              -f 'output[title]=probe red' -f 'output[summary]=no verdict' --jq .id)"
+            echo "::notice::fail check $id"
+          fi
